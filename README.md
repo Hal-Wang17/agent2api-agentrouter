@@ -2,6 +2,8 @@
 
 AgentRouter 的 Agent2API 提供商插件，兼容 Magpie / OpenCode 插件接口。支持模型调用、余额查询与每日签到。
 
+提供商显示名称为 **AgentRouter**。提供商页面和插件卡片使用随包内嵌的 Magpie NewAPI 彩色图标，来源与许可证见 [图标说明](assets/THIRD_PARTY_NOTICES.md)。
+
 ## 功能
 
 - 使用 AgentRouter 国际站或国内站账号登录。
@@ -100,7 +102,7 @@ magpie quota agentrouter
 
 核对账号、密码、API Key 和系统访问令牌四项内容。留空的字段会尝试自动获取；自动获取失败时，请重新登录并填写对应字段。账号密码与 API Key 不能混用。
 
-**为什么提供商显示为 `agentrouter-plugin`？**
+**为什么提供商 ID 为 `agentrouter-plugin`？**
 
 Magpie 中已有同 ID 的旧提供商。插件仍可正常使用；如需恢复 `agentrouter` 前缀，可移除或重命名旧提供商。
 

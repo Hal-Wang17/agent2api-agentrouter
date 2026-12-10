@@ -1,10 +1,13 @@
 import { explainResponse } from "./response.mjs";
+import { readFileSync } from "node:fs";
 import { SITES, DEFAULT_HEADERS, meta, ACCOUNT_PROMPTS, authorizeAccount, usableModelKey,
   tokenBalanceWithFallback, passwordCheckin, accountError } from "./account.mjs";
 import { Models } from "@opencode-ai/models";
 import { buildModelCatalog, MODELS_DEV_BASE_URL, PRICING_FALLBACK, enrichModel } from "./models.mjs";
 
 const PROVIDER = "agentrouter";
+const DISPLAY_NAME = "AgentRouter";
+const ICON = "data:image/svg+xml;base64," + readFileSync(new URL("../assets/newapi-color.svg", import.meta.url)).toString("base64");
 const ENDPOINT = SITES.org.api;
 function isAgentRouterProvider(id) {
   return id === PROVIDER || (typeof id === "string" && id.startsWith(`${PROVIDER}-`));
@@ -237,12 +240,14 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
     config: async cfg => {
       cfg.provider ??= {};
       cfg.provider[PROVIDER] ??= {
-        name: PROVIDER, npm: "@ai-sdk/openai", api: `${ENDPOINT}/v1`,
+        name: DISPLAY_NAME, npm: "@ai-sdk/openai", api: `${ENDPOINT}/v1`,
         models: declaredModels(),
       };
+      cfg.provider[PROVIDER].name = DISPLAY_NAME;
     },
     auth: {
       provider: PROVIDER,
+      icon: ICON,
       methods: [
         { type: "api", label: "AgentRouter 国际站（agentrouter.org）", prompts: ACCOUNT_PROMPTS,
           // A method choice renders as buttons in Magpie. Each credential is
