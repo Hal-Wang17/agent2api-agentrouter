@@ -1,7 +1,7 @@
 import { explainResponse } from "./response.mjs";
 import { readFileSync } from "node:fs";
 import { SITES, DEFAULT_HEADERS, meta, ACCOUNT_PROMPTS, authorizeAccount, usableModelKey,
-  tokenBalanceWithFallback, passwordCheckin, accountError } from "./account.mjs";
+  tokenBalanceWithFallback, tokenDailyReadings, passwordCheckin, accountError } from "./account.mjs";
 import { Models } from "@opencode-ai/models";
 import { buildModelCatalog, MODELS_DEV_BASE_URL, PRICING_FALLBACK, enrichModel } from "./models.mjs";
 
@@ -51,7 +51,7 @@ function headersOf(provider, auth) {
   // The Codex preset is authoritative: custom metadata may add other
   // headers, but cannot replace or omit these four.
   for (const name of Object.keys(out)) {
-    if (/^(authorization|proxy-authorization|cookie|new-api-user|x-api-key|user-agent|originator|version|accept)$/i.test(name)) {
+    if (/^(authorization|proxy-authorization|cookie|new-api-user|x-api-key|x-goog-api-key|user-agent|originator|version|accept)$/i.test(name)) {
       delete out[name];
     }
   }
@@ -60,14 +60,16 @@ function headersOf(provider, auth) {
 
 function isURLish(v) { return /^https?:\/\/\S+$/i.test(String(v ?? "").trim()); }
 
+function versionedBase(base, version) {
+  return base.replace(/\/+$/, "").replace(/\/v1(?:beta)?$/i, "") + `/${version}`;
+}
+
 function apiBase(provider, auth) {
   const said = String(meta(auth, "endpoint") ?? provider?.endpoint ?? "").trim();
-  if (isURLish(said)) {
-    const root = said.replace(/\/+$/, "");
-    return /\/v1$/i.test(root) ? root : `${root}/v1`;
-  }
+  if (isURLish(said)) return versionedBase(said, "v1");
   const base = String(meta(auth, "apiBase") ?? "").trim();
-  return base ? base.replace(/\/+$/, "") : `${ENDPOINT}/v1`;
+  const site = SITES[meta(auth, "site") ?? provider?.site];
+  return base ? base.replace(/\/+$/, "").replace(/\/v1beta$/i, "/v1") : `${site?.api ?? ENDPOINT}/v1`;
 }
 
 function siteBase(provider, auth) {
@@ -116,10 +118,13 @@ function modelsFrom(items, prices = new Map(),
     const source = enrichModel({ ...item, id }, prices.get(id), catalog);
     if (!source) continue;
     const npm = source.provider?.npm ?? "@ai-sdk/openai-compatible";
+    const gemini = ["@ai-sdk/google", "@ai-sdk/google-vertex"].includes(npm);
+    const url = gemini ? versionedBase(openAIAPI, "v1beta") : npm === "@ai-sdk/anthropic" ? anthropicAPI : openAIAPI;
+    const wireId = typeof item?.api_id === "string" && item.api_id.trim() ? item.api_id.trim() : id;
     out[id] = {
       id,
       name: source.name ?? id,
-      api: { id: item?.api_id ?? id, url: npm === "@ai-sdk/anthropic" ? anthropicAPI : openAIAPI, npm },
+      api: { id: gemini ? wireId.replace(/^models\//, "") : wireId, url, npm },
       ...(source.description ? { description: source.description } : {}),
       ...(source.limit ? { limit: source.limit } : {}),
       capabilities: capabilityFlags(source),
@@ -209,6 +214,17 @@ const BALANCE_ERRORS = {
   identity: "余额接口返回的用户 ID 缺失或与当前账号不一致",
 };
 
+function dailyWindows({ date, spend, checkin }, rate) {
+  const amount = spend === null ? "未知" : spend > 0 && spend / rate < 0.01 ? "<$0.01" : `$${(spend / rate).toFixed(2)}`;
+  const status = checkin.status === "claimed" ? `已签到 ${checkin.time}` : checkin.status === "unrecorded" ? "未见记录" : "未确认";
+  // Dates stay with the cached readings after midnight. These two rows have
+  // no quota metrics and are not used for routing or balance limits.
+  return [
+    { name: `今日消费 ${date}`, display: amount, aside: true },
+    { name: `每日签到 ${date}`, display: status, aside: true },
+  ];
+}
+
 async function usageOf(getAuth, provider, context) {
   const auth = await getAuth();
   if (!auth || auth.agent2apiAuthRemoved === true) return { windows: [] };
@@ -225,6 +241,7 @@ async function usageOf(getAuth, provider, context) {
   const bal = result.balance;
   const rateValue = Number(provider?.quotaPerUnit ?? 500000);
   const rate = Number.isFinite(rateValue) && rateValue > 0 ? rateValue : 500000;
+  const daily = await tokenDailyReadings(result.site, auth, context?.signal);
   const dollars = n => Math.round(n / rate * 100) / 100;
   const left = dollars(bal.quota), spent = dollars(bal.used), whole = dollars(bal.total);
   const used = bal.total > 0 ? Math.min(100, Math.max(0, bal.used / bal.total * 100)) : 0;
@@ -235,7 +252,7 @@ async function usageOf(getAuth, provider, context) {
     plan: bal.name || undefined, balance: `$${left.toFixed(2)}`,
     windows: [{ name: "Balance", used: Math.round(used * 10) / 10,
       remaining: Math.round((100 - used) * 10) / 10, amount: spent, limit: whole, unit: "usd",
-      display: `$${left.toFixed(2)} / $${whole.toFixed(2)}` }],
+      display: `$${left.toFixed(2)} / $${whole.toFixed(2)}` }, ...dailyWindows(daily, rate)],
   };
 }
 
@@ -243,6 +260,13 @@ async function checkinOf(getAuth, provider, context) {
   const auth = await getAuth();
   if (!auth) return { outcome: "ineligible", message: "AgentRouter：尚未配置账号" };
   return passwordCheckin(siteBase(provider, auth), auth, context?.signal);
+}
+
+function geminiRequest(input) {
+  try {
+    const url = new URL(input instanceof Request ? input.url : input);
+    return /\/v1(?:beta)?\/models\/[^/]+:(?:streamGenerateContent|generateContent|countTokens)$/.test(url.pathname) ? url : null;
+  } catch { return null; }
 }
 
 export const AgentRouterAuthPlugin = async (input, options = {}) => {
@@ -279,9 +303,13 @@ export const AgentRouterAuthPlugin = async (input, options = {}) => {
             const h = new Headers(input instanceof Request ? input.headers : undefined);
             new Headers(init.headers ?? {}).forEach((v, k) => h.set(k, v));
             applyHeaders(h, headersOf(provider, auth));
-            for (const name of ["Cookie", "Proxy-Authorization", "New-Api-User", "X-Api-Key"]) h.delete(name);
-            h.set("Authorization", `Bearer ${key}`);
-            return explainResponse(await fetch(input, { ...init, headers: h }), {
+            for (const name of ["Authorization", "Cookie", "Proxy-Authorization", "New-Api-User", "X-Api-Key", "X-Goog-Api-Key"]) h.delete(name);
+            const gemini = geminiRequest(input);
+            if (gemini) {
+              h.set("X-Goog-Api-Key", key);
+              if (gemini.searchParams.get("alt") === "sse") h.set("Accept", "text/event-stream");
+            } else h.set("Authorization", `Bearer ${key}`);
+            return explainResponse(await fetch(input, { ...init, headers: h, ...(gemini ? { redirect: "manual" } : {}) }), {
               retryAfterSeconds: meta(auth, "retryAfterSeconds") ?? options?.retryAfterSeconds,
             });
           },

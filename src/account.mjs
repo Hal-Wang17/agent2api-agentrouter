@@ -81,10 +81,11 @@ async function requestJSON(url, init, signal, { allowEmptyData = false, allowStr
   let target;
   try { target = new URL(url); } catch { return { ok: false, why: "untrusted-site" }; }
   const tokenPath = target.pathname === "/api/token/";
-  const allowedPath = ["/api/user/login", "/api/user/self", "/api/user/token"].includes(target.pathname) || tokenPath ||
+  const logPath = (init.method ?? "GET") === "GET" && ["/api/log/self", "/api/log/self/stat"].includes(target.pathname);
+  const allowedPath = ["/api/user/login", "/api/user/self", "/api/user/token"].includes(target.pathname) || tokenPath || logPath ||
     /^\/api\/token\/[1-9][0-9]*\/key$/.test(target.pathname);
   if (!Object.values(SITES).some(site => site.site === target.origin) || target.username || target.password ||
-      !allowedPath || (target.search && !tokenPath) || target.hash) {
+      !allowedPath || (target.search && !tokenPath && !logPath) || target.hash) {
     return { ok: false, why: "untrusted-site" };
   }
   try {
@@ -235,21 +236,24 @@ async function magpieModelKey(base, cookie, userId, signal) {
   return full.ok ? full : failure(full);
 }
 
-export async function tokenBalance(base, auth, signal) {
+function managementHeaders(auth) {
   const token = text(meta(auth, "accessToken"));
   const id = numericId(meta(auth, "userId"));
-  if (!tokenValid(token) || !id) return { ok: false, why: "missing-token" };
-  const result = await requestJSON(base + "/api/user/self", {
-    headers: { Accept: "application/json", Authorization: token, "New-Api-User": id },
-  }, signal);
+  return tokenValid(token) && id ? { Accept: "application/json", Authorization: token, "New-Api-User": id } : null;
+}
+
+export async function tokenBalance(base, auth, signal) {
+  const headers = managementHeaders(auth);
+  if (!headers) return { ok: false, why: "missing-token" };
+  const result = await requestJSON(base + "/api/user/self", { headers }, signal);
   if (!result.ok) return result;
-  if (String(result.data.id ?? "") !== id) return { ok: false, why: "identity" };
+  if (String(result.data.id ?? "") !== headers["New-Api-User"]) return { ok: false, why: "identity" };
   const number = v => (typeof v === "number" || typeof v === "string" && v.trim()) ? Number(v) : NaN;
   const quota = number(result.data.quota), used = number(result.data.used_quota);
   if (![quota, used, quota + used].every(Number.isFinite) || quota < 0 || used < 0) {
     return { ok: false, why: "missing-quota" };
   }
-  return { ok: true, balance: { quota, used, total: quota + used, name: result.data.username || "" } };
+  return { ok: true, site: base, balance: { quota, used, total: quota + used, name: result.data.username || "" } };
 }
 
 const BALANCE_FALLBACK_ERRORS = new Set([
@@ -263,6 +267,56 @@ export async function tokenBalanceWithFallback(primary, alternate, auth, signal)
   const first = await tokenBalance(primary, auth, signal);
   if (first.ok || signal?.aborted || primary === alternate || !BALANCE_FALLBACK_ERRORS.has(first.why)) return first;
   return tokenBalance(alternate, auth, signal);
+}
+
+const BEIJING_OFFSET = 8 * 3600;
+const LOG_PAGE_SIZE = 20;
+const LOG_PAGE_LIMIT = 3;
+
+function beijingISO(seconds) {
+  return new Date((seconds + BEIJING_OFFSET) * 1000).toISOString();
+}
+
+async function readCheckinLogs(base, headers, start, end, signal) {
+  let seen = 0;
+  let total;
+  for (let page = 1; page <= LOG_PAGE_LIMIT; page++) {
+    const result = await requestJSON(`${base}/api/log/self?type=4&start_timestamp=${start}&end_timestamp=${end}&p=${page}&page_size=${LOG_PAGE_SIZE}`, { headers }, signal);
+    if (!result.ok) return { status: "unknown" };
+    const { items, total: count } = result.data;
+    if (result.data.page !== page || result.data.page_size !== LOG_PAGE_SIZE || !Array.isArray(items) ||
+        !Number.isSafeInteger(count) || count < seen + items.length || (page > 1 && count !== total) ||
+        items.length !== Math.min(LOG_PAGE_SIZE, count - seen)) return { status: "unknown" };
+    if (items.some(row => row?.type !== 4 || String(row.user_id ?? "") !== headers["New-Api-User"] ||
+        !Number.isSafeInteger(row.created_at) || row.created_at < start || row.created_at > end ||
+        typeof row.content !== "string")) return { status: "unknown" };
+    // A successful login can also mean that no reward was issued. Use the
+    // site's explicit reward log, which is separate from consumption logs.
+    const match = items.find(row => /^每日签到成功[，,]\s*增加额度(?:\s|$)/u.test(row.content.trim()));
+    if (match) return { status: "claimed", time: beijingISO(match.created_at).slice(11, 16) };
+    total = count;
+    seen += items.length;
+    if (seen === total) return { status: "unrecorded" };
+  }
+  return { status: "unknown" };
+}
+
+// Called on the site which just authenticated the balance request. Both
+// supplements are read-only and share a short deadline; neither gates balance.
+export async function tokenDailyReadings(base, auth, parentSignal) {
+  const end = Math.floor(Date.now() / 1000);
+  const start = Math.floor((end + BEIJING_OFFSET) / 86400) * 86400 - BEIJING_OFFSET;
+  const date = beijingISO(start).slice(0, 10);
+  const headers = managementHeaders(auth);
+  if (!headers) return { date, spend: null, checkin: { status: "unknown" } };
+  const deadline = AbortSignal.timeout(6_000);
+  const signal = parentSignal ? AbortSignal.any([deadline, parentSignal]) : deadline;
+  const [stat, checkin] = await Promise.all([
+    requestJSON(`${base}/api/log/self/stat?type=2&start_timestamp=${start}&end_timestamp=${end}`, { headers }, signal),
+    readCheckinLogs(base, headers, start, end, signal),
+  ]);
+  const quota = stat.ok ? stat.data.quota : null;
+  return { date, spend: Number.isSafeInteger(quota) && quota >= 0 ? quota : null, checkin };
 }
 
 // Model keys are checked against the same account endpoint that later lists

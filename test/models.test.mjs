@@ -95,18 +95,23 @@ test("live models use per-model SDK protocols and the selected site's API roots"
       { model_name: "deepseek-v4-flash", supported_endpoint_types: ["openai"] },
     ] });
     if (target.pathname === "/v1/models") return Response.json({ data: [
-      { id: "gpt-5.6-sol" }, { id: "claude-opus-5" }, { id: "deepseek-v4-flash" },
+      { id: "gpt-5.6-sol", provider: { npm: "@ai-sdk/openai-compatible" } },
+      { id: "gemini-4-carbon", provider: { npm: "@ai-sdk/openai-compatible" }, supported_endpoint_types: ["openai"] },
+      { id: "claude-opus-5" }, { id: "deepseek-v4-flash" },
     ] });
     assert.fail("unexpected URL " + target.href);
   };
   const p = await plugin();
   const models = await p.provider.models({}, { auth: {
-    key: "sk-fixture", metadata: { site: "air", apiBase: "https://ps.air-outer.com/v1" },
+    key: "sk-fixture", metadata: { site: "air" },
   } });
   assert.equal(models["gpt-5.6-sol"].api.npm, "@ai-sdk/openai");
   assert.equal(models["gpt-5.6-sol"].api.url, "https://ps.air-outer.com/v1");
   assert.equal(models["gpt-5.6-sol"].limit.context, 1_050_000);
   assert.equal(models["gpt-5.6-sol"].capabilities.reasoning, true);
+  assert.deepEqual(models["gemini-4-carbon"].api, {
+    id: "gemini-4-carbon", url: "https://ps.air-outer.com/v1beta", npm: "@ai-sdk/google",
+  });
   assert.equal(models["claude-opus-5"].api.npm, "@ai-sdk/anthropic");
   assert.equal(models["claude-opus-5"].api.url, "https://ps.air-outer.com");
   assert.deepEqual(Object.keys(models["claude-opus-5"].variants), ["low", "medium", "high", "xhigh", "max"]);
@@ -161,7 +166,40 @@ test("models missing from the plugin's old hand-written catalog get opencode met
   assert.deepEqual(Object.keys(model.variants), ["low", "medium", "high"]);
   assert.equal(model.capabilities.reasoning, true);
   assert.equal(model.capabilities.input.image, true);
-  assert.equal(model.api.npm, "@ai-sdk/openai-compatible");
+  assert.deepEqual(model.api, { id: "gemini-4-carbon", url: "https://agentrouter.org/v1beta", npm: "@ai-sdk/google" });
+});
+
+test("Gemini uses its native body and only the saved model key in the Google header", async t => {
+  const original = globalThis.fetch;
+  t.after(() => { globalThis.fetch = original; });
+  const calls = [];
+  const key = "sk-native-model-fixture";
+  const loader = await (await plugin()).auth.loader(async () => ({ key }), {
+    headers: "X-Goog-Api-Key: ignored\nAuthorization: ignored",
+  });
+  globalThis.fetch = async (input, init) => {
+    calls.push({ input: String(input), headers: new Headers(init.headers), body: init.body, redirect: init.redirect });
+    return Response.json({ candidates: [{ content: { parts: [{ text: "fixture" }] } }] });
+  };
+  const gemini = "https://ps.air-outer.com/v1beta/models/gemini-4-carbon:streamGenerateContent?alt=sse";
+  const body = JSON.stringify({ contents: [{ role: "user", parts: [{ text: "fixture" }] }] });
+  await loader.fetch(gemini, {
+    method: "POST", body, headers: { "x-goog-api-key": "client", "x-api-key": "client", authorization: "Bearer client", cookie: "client" },
+  });
+  assert.equal(calls[0].input, gemini);
+  assert.equal(calls[0].headers.get("x-goog-api-key"), key);
+  for (const ignored of ["authorization", "x-api-key", "cookie"]) assert.equal(calls[0].headers.has(ignored), false);
+  assert.equal(calls[0].headers.get("accept"), "text/event-stream");
+  assert.equal(calls[0].redirect, "manual");
+  assert.equal(calls[0].body, body);
+
+  const responses = "https://ps.air-outer.com/v1/responses";
+  const responsesBody = JSON.stringify({ model: "gpt-6.2-sol", input: "fixture", stream: true });
+  await loader.fetch(responses, { method: "POST", body: responsesBody, headers: { "x-goog-api-key": "client" } });
+  assert.equal(calls[1].input, responses);
+  assert.equal(calls[1].headers.get("authorization"), `Bearer ${key}`);
+  assert.equal(calls[1].headers.has("x-goog-api-key"), false);
+  assert.equal(calls[1].body, responsesBody);
 });
 
 test("a catalog failure leaves capabilities unset but keeps the live model list", async t => {

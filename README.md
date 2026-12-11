@@ -7,8 +7,8 @@ AgentRouter 的 Agent2API 提供商插件，兼容 Magpie / OpenCode 插件接�
 ## 功能
 
 - 使用 AgentRouter 国际站或国内站账号登录。
-- 查看和使用账号可用的 AgentRouter 模型。
-- 查看账号余额。
+- 使用账号可用的 AgentRouter 模型：GPT 走 OpenAI Responses，Gemini 走原生 Gemini API。
+- 在账号的「余额」列查看可用额度、今日消费和每日签到状态。
 - 由宿主调度每日签到。
 
 ## 安装
@@ -42,7 +42,7 @@ magpie plugin add github:Hal-Wang17/agent2api-agentrouter
 
 - 账号和密码用于登录和签到。
 - API Key 用于模型列表和模型调用。
-- 系统访问令牌用于查询余额。
+- 系统访问令牌用于查询余额、消费统计和签到记录。查询不会登录或触发签到。
 
 **留空 API Key 和系统访问令牌时：**
 
@@ -68,17 +68,29 @@ magpie plugin login agentrouter
 
 在 Magpie 中选择 AgentRouter 模型即可。可用模型以账号实际返回的列表为准；列表变化时，以 Magpie 中刷新后的结果为准。
 
+插件按模型选择上游协议，使用账号所选的国内站或国际站：
+
+| 模型 | 上游协议 | 请求路径 |
+| --- | --- | --- |
+| GPT | OpenAI Responses | `/v1/responses` |
+| Gemini | 原生 Gemini API | `/v1beta/models/{model}:streamGenerateContent?alt=sse` |
+
+客户端直接接入时，GPT 请选 **OpenAI Responses**，Gemini 请选 **Gemini API**；Gemini 请求不会回退到 OpenAI Chat Completions。已添加的账号可在更新插件后刷新模型列表，无需重新登录。
+
 模型的能力、上下文限制和思考等级通过 `@opencode-ai/models` 从 models.dev 目录读取。插件不缓存目录数据；Magpie 会缓存模型列表并按计划刷新，因此刷新频率由 Magpie 控制。目录中没有记录的模型只显示账号接口提供的字段。
 
 ### 余额
 
-在 Magpie 的提供商页面查看，或执行：
+在 Agent2API 的「账号 → 余额」列查看并刷新。Magpie 用户也可以执行：
 
 ```bash
 magpie quota agentrouter
 ```
 
 余额查询使用系统访问令牌和用户 ID。读取失败时会显示原因及“剩余额度未知”。用原令牌再次成功查到同一账号的余额后，Agent2API 会清除旧版因余额查询失败留下的「需要重新登录」提示。
+
+- **今日消费**：从站点账单读取北京时间零点至查询时的消费，包含该站点记录的该账号所有模型请求。统计不可用时显示「未知」。
+- **每日签到**：账单存在当天的签到奖励记录时显示「已签到」和时间；读完当天记录未找到时显示「未见记录」，无法确认时显示「未确认」。两项都附查询日期，便于辨别跨天后的历史读数。
 
 ### 每日签到
 

@@ -51,6 +51,13 @@ test("four answers complete login, models, balance and password check-in without
       assert.equal(init.body, undefined);
       return Response.json({ success: true, data: { id: 42, username: credentials.username, quota: 75000000, used_quota: 25000000 } });
     }
+    if (url.pathname === "/api/log/self/stat" || url.pathname === "/api/log/self") {
+      assert.equal(init.method ?? "GET", "GET");
+      assert.equal(headers.get("authorization"), credentials.accessToken);
+      assert.equal(headers.get("new-api-user"), "42");
+      return Response.json({ success: true, data: url.pathname.endsWith("/stat")
+        ? { quota: 0 } : { page: 1, page_size: 20, total: 0, items: [] } });
+    }
     if (url.pathname === "/api/pricing") {
       return Response.json({ success: true, data: [{ model_name: "fixture-model", supported_endpoint_types: ["openai"] }] });
     }
@@ -87,7 +94,7 @@ test("four answers complete login, models, balance and password check-in without
   assert.equal((await p.auth.checkin(async () => auth, {})).outcome, "claimed");
   const loader = await p.auth.loader(async () => auth, {});
   assert.equal((await loader.fetch("https://agentrouter.org/v1/responses", { method: "POST", body: "{}" })).status, 200);
-  assert.deepEqual(calls.map(c => c.path), ["/api/user/login", "/api/user/self", "/v1/models", "/api/pricing", "/v1/models", "/api/user/self", "/api/user/login", "/v1/responses"]);
+  assert.deepEqual(calls.map(c => c.path), ["/api/user/login", "/api/user/self", "/v1/models", "/api/pricing", "/v1/models", "/api/user/self", "/api/log/self/stat", "/api/log/self", "/api/user/login", "/v1/responses"]);
 });
 
 test("model headers always use Magpie's Codex CLI preset", () => {
