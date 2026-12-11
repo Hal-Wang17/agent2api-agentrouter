@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import plugin from "../src/index.mjs";
+
+test("the provider and plugin cards use the same bundled AgentRouter site icon", async () => {
+  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  const logo = "assets/agentrouter.png";
+  assert.ok(manifest.files.includes(logo));
+  const png = readFileSync(new URL(`../${logo}`, import.meta.url));
+  const expected = `data:image/png;base64,${png.toString("base64")}`;
+  assert.equal(manifest.magpie.icon, expected);
+  assert.equal((await plugin()).auth.icon, expected);
+});
 
 test("session header injection accepts the documented provider ID suffix", async () => {
   const p = await plugin();

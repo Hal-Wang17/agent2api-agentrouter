@@ -253,7 +253,7 @@ export async function tokenBalance(base, auth, signal) {
   if (![quota, used, quota + used].every(Number.isFinite) || quota < 0 || used < 0) {
     return { ok: false, why: "missing-quota" };
   }
-  return { ok: true, site: base, balance: { quota, used, total: quota + used, name: result.data.username || "" } };
+  return { ok: true, site: base, balance: { quota, used, total: quota + used } };
 }
 
 const BALANCE_FALLBACK_ERRORS = new Set([

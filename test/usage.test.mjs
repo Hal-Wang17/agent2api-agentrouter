@@ -32,13 +32,11 @@ async function usage(t, response, auth = { key: "sk-fixture", metadata }, provid
   finally { globalThis.fetch = original; }
 }
 
-test("management token reads balance and percentages, never logs in", async t => {
+test("the balance card keeps wallet amount and account quota distinct and never logs in", async t => {
   const { result, calls } = await usage(t, Response.json({ success: true, data: { id: 42, username: "fixture-user", quota: 75000000, used_quota: 25000000 } }));
-  assert.equal(result.balance, "$150.00");
-  assert.equal(result.windows[0].amount, 50);
-  assert.equal(result.windows[0].limit, 200);
-  assert.equal(result.windows[0].used, 25);
-  assert.equal(result.windows[0].remaining, 75);
+  assert.equal(result.plan, "钱包余额");
+  assert.equal(result.balance, "150.00 USD");
+  assert.deepEqual(result.windows[0], { name: "账户额度", balance: 150, amount: 50, limit: 200, unit: "USD" });
   assert.equal(calls.length, 1);
 });
 
@@ -60,10 +58,10 @@ test("the balance column shows same-site consumption and confirmed check-in for 
   const { result, logRequests } = await usage(t, [new Error("site unavailable"), balance()], airAuth, {},
     ["https://ps.air-outer.com", "https://agentrouter.org"], request => request.pathname.endsWith("/stat")
       ? stat(1735000) : history([dailyLog]));
-  assert.equal(result.balance, "$150.00");
+  assert.equal(result.balance, "150.00 USD");
   assert.deepEqual(result.windows.slice(1), [
-    { name: "今日消费 2026-12-11", display: "$3.47", aside: true },
-    { name: "每日签到 2026-12-11", display: "已签到 00:04", aside: true },
+    { name: "今日消费", display: "3.4700 USD · 2026-12-11", aside: true },
+    { name: "每日签到", display: "已签到 00:04 · 2026-12-11", aside: true },
   ]);
   assert.deepEqual(logRequests.map(request => [request.origin, request.pathname, Object.fromEntries(request.searchParams)]), [
     ["https://agentrouter.org", "/api/log/self/stat", { type: "2", start_timestamp: String(start), end_timestamp: String(end) }],
@@ -71,11 +69,11 @@ test("the balance column shows same-site consumption and confirmed check-in for 
   ]);
 });
 
-test("an explicitly empty day can show $0.00 and no check-in record", async t => {
+test("an explicitly empty day can show zero spend and no check-in record", async t => {
   t.mock.method(Date, "now", () => +today);
   const { result } = await usage(t, balance(), undefined, {}, undefined,
     request => request.pathname.endsWith("/stat") ? stat(0) : history([]));
-  assert.deepEqual(result.windows.slice(1).map(row => row.display), ["$0.00", "未见记录"]);
+  assert.deepEqual(result.windows.slice(1).map(row => row.display), ["0.0000 USD · 2026-12-11", "未见记录 · 2026-12-11"]);
 });
 
 test("the check-in log can be found on a later page even if other system logs exist today", async t => {
@@ -86,7 +84,7 @@ test("the check-in log can be found on a later page even if other system logs ex
     return request.searchParams.get("p") === "1" ? history(Array(20).fill(other), 21) : history([dailyLog], 21, 2);
   });
   assert.equal(logRequests.length, 3);
-  assert.deepEqual(result.windows.slice(1).map(row => row.display), ["<$0.01", "已签到 00:04"]);
+  assert.deepEqual(result.windows.slice(1).map(row => row.display), ["<0.0001 USD · 2026-12-11", "已签到 00:04 · 2026-12-11"]);
 });
 
 test("missing statistics and logs from outside the date or account cannot imply zero or signed in", async t => {
@@ -94,8 +92,8 @@ test("missing statistics and logs from outside the date or account cannot imply 
   for (const row of [{ ...dailyLog, created_at: start - 1 }, { ...dailyLog, user_id: 99 }]) {
     const { result } = await usage(t, balance(), undefined, {}, undefined,
       request => request.pathname.endsWith("/stat") ? stat(null) : history([row]));
-    assert.equal(result.balance, "$150.00");
-    assert.deepEqual(result.windows.slice(1).map(row => row.display), ["未知", "未确认"]);
+    assert.equal(result.balance, "150.00 USD");
+    assert.deepEqual(result.windows.slice(1).map(row => row.display), ["未知 · 2026-12-11", "未确认 · 2026-12-11"]);
     assert.equal(result.error, undefined);
     assert.equal(result.signIn, undefined);
   }
@@ -103,14 +101,14 @@ test("missing statistics and logs from outside the date or account cannot imply 
 
 test("a domestic-site account prefers its own balance endpoint", async t => {
   const { result, calls } = await usage(t, balance(), airAuth, {}, ["https://ps.air-outer.com"]);
-  assert.equal(result.balance, "$150.00");
+  assert.equal(result.balance, "150.00 USD");
   assert.deepEqual(calls, ["https://ps.air-outer.com/api/user/self"]);
 });
 
 test("a successful balance check clears a legacy plugin sign-in warning using only the stored token", async t => {
   const auth = { ...airAuth, type: "api", agent2apiSignIn: "expired" };
   const { result, calls } = await usage(t, balance(), auth, {}, ["https://ps.air-outer.com"]);
-  assert.equal(result.balance, "$150.00");
+  assert.equal(result.balance, "150.00 USD");
   assert.equal(result.signIn, "renewed");
   assert.deepEqual(calls, ["https://ps.air-outer.com/api/user/self"]);
 });
@@ -120,14 +118,14 @@ test("balance does not restore credentials removed from the account or clear an 
   assert.deepEqual(removed.calls, []);
   assert.equal(removed.result.signIn, undefined);
   const oauth = await usage(t, balance(), { ...airAuth, type: "oauth", agent2apiSignIn: "expired" }, {}, ["https://ps.air-outer.com"]);
-  assert.equal(oauth.result.balance, "$150.00");
+  assert.equal(oauth.result.balance, "150.00 USD");
   assert.equal(oauth.result.signIn, undefined);
 });
 
 test("balance falls back to the international site when the domestic site is unavailable", async t => {
   const { result, calls } = await usage(t, [new Response("<html>waf</html>"), balance()], airAuth, {},
     ["https://ps.air-outer.com", "https://agentrouter.org"]);
-  assert.equal(result.balance, "$150.00");
+  assert.equal(result.balance, "150.00 USD");
   assert.deepEqual(calls, [
     "https://ps.air-outer.com/api/user/self",
     "https://agentrouter.org/api/user/self",
@@ -137,7 +135,7 @@ test("balance falls back to the international site when the domestic site is una
 test("balance falls back to the domestic site when the international site is unavailable", async t => {
   const { result, calls } = await usage(t, [new Response("<html>waf</html>"), balance()], undefined, {},
     ["https://agentrouter.org", "https://ps.air-outer.com"]);
-  assert.equal(result.balance, "$150.00");
+  assert.equal(result.balance, "150.00 USD");
   assert.deepEqual(calls, [
     "https://agentrouter.org/api/user/self",
     "https://ps.air-outer.com/api/user/self",
@@ -154,8 +152,8 @@ test("balance stops after one fallback when both sites fail", async t => {
 
 test("real zero balance stays zero", async t => {
   const { result } = await usage(t, Response.json({ success: true, data: { id: 42, quota: 0, used_quota: 500000 } }));
-  assert.equal(result.balance, "$0.00");
-  assert.equal(result.windows[0].used, 100);
+  assert.equal(result.balance, "0.00 USD");
+  assert.deepEqual(result.windows[0], { name: "账户额度", balance: 0, amount: 1, limit: 1, unit: "USD" });
 });
 
 for (const [name, response] of [

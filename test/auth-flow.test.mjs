@@ -89,8 +89,8 @@ test("four answers complete login, models, balance and password check-in without
   assert.equal(liveModels["fixture-model"].limit.output, 2048);
   assert.equal(liveModels["fixture-model"].api.npm, "@ai-sdk/openai-compatible");
   const usage = await p.auth.usage(async () => auth, {});
-  assert.equal(usage.balance, "$150.00");
-  assert.equal(usage.windows[0].used, 25);
+  assert.equal(usage.balance, "150.00 USD");
+  assert.equal(usage.windows[0].balance, 150);
   assert.equal((await p.auth.checkin(async () => auth, {})).outcome, "claimed");
   const loader = await p.auth.loader(async () => auth, {});
   assert.equal((await loader.fetch("https://agentrouter.org/v1/responses", { method: "POST", body: "{}" })).status, 200);

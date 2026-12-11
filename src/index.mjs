@@ -7,7 +7,7 @@ import { buildModelCatalog, MODELS_DEV_BASE_URL, PRICING_FALLBACK, enrichModel }
 
 const PROVIDER = "agentrouter";
 const DISPLAY_NAME = "AgentRouter";
-const ICON = "data:image/svg+xml;base64," + readFileSync(new URL("../assets/newapi-color.svg", import.meta.url)).toString("base64");
+const ICON = "data:image/png;base64," + readFileSync(new URL("../assets/agentrouter.png", import.meta.url)).toString("base64");
 const ENDPOINT = SITES.org.api;
 function isAgentRouterProvider(id) {
   return id === PROVIDER || (typeof id === "string" && id.startsWith(`${PROVIDER}-`));
@@ -215,13 +215,14 @@ const BALANCE_ERRORS = {
 };
 
 function dailyWindows({ date, spend, checkin }, rate) {
-  const amount = spend === null ? "未知" : spend > 0 && spend / rate < 0.01 ? "<$0.01" : `$${(spend / rate).toFixed(2)}`;
+  const usd = spend === null ? null : spend / rate;
+  const amount = usd === null ? "未知" : usd > 0 && usd < 0.0001 ? "<0.0001 USD" : `${usd.toFixed(4)} USD`;
   const status = checkin.status === "claimed" ? `已签到 ${checkin.time}` : checkin.status === "unrecorded" ? "未见记录" : "未确认";
   // Dates stay with the cached readings after midnight. These two rows have
   // no quota metrics and are not used for routing or balance limits.
   return [
-    { name: `今日消费 ${date}`, display: amount, aside: true },
-    { name: `每日签到 ${date}`, display: status, aside: true },
+    { name: "今日消费", display: `${amount} · ${date}`, aside: true },
+    { name: "每日签到", display: `${status} · ${date}`, aside: true },
   ];
 }
 
@@ -242,17 +243,16 @@ async function usageOf(getAuth, provider, context) {
   const rateValue = Number(provider?.quotaPerUnit ?? 500000);
   const rate = Number.isFinite(rateValue) && rateValue > 0 ? rateValue : 500000;
   const daily = await tokenDailyReadings(result.site, auth, context?.signal);
-  const dollars = n => Math.round(n / rate * 100) / 100;
-  const left = dollars(bal.quota), spent = dollars(bal.used), whole = dollars(bal.total);
-  const used = bal.total > 0 ? Math.min(100, Math.max(0, bal.used / bal.total * 100)) : 0;
+  const left = bal.quota / rate;
   return {
     // Older versions wrote this plugin sign-in flag after a balance error.
     // tokenBalance verified the same user; ask the host to clear the flag.
     ...(auth.type === "api" && auth.agent2apiSignIn === "expired" ? { signIn: "renewed" } : {}),
-    plan: bal.name || undefined, balance: `$${left.toFixed(2)}`,
-    windows: [{ name: "Balance", used: Math.round(used * 10) / 10,
-      remaining: Math.round((100 - used) * 10) / 10, amount: spent, limit: whole, unit: "usd",
-      display: `$${left.toFixed(2)} / $${whole.toFixed(2)}` }, ...dailyWindows(daily, rate)],
+    plan: "钱包余额", balance: `${left.toFixed(2)} USD`,
+    windows: [
+      { name: "账户额度", balance: left, amount: bal.used / rate, limit: bal.total / rate, unit: "USD" },
+      ...dailyWindows(daily, rate),
+    ],
   };
 }
 
