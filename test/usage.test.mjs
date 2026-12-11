@@ -48,54 +48,109 @@ const balance = () => Response.json({
 const today = new Date("2026-12-11T02:35:39.000Z");
 const start = Date.parse("2026-12-10T16:00:00.000Z") / 1000;
 const end = +today / 1000;
+const midnight = Date.parse("2026-12-11T16:00:00.000Z");
 const dailyLog = { type: 4, user_id: 42, created_at: start + 4 * 60, content: "每日签到成功，增加额度 20.000000 额度" };
-const stat = quota => Response.json({ success: true, data: { quota } });
-const history = (items, total = items.length, page = 1) =>
-  Response.json({ success: true, data: { page, page_size: 20, total, items } });
+const consumeLog = { type: 2, user_id: 42, created_at: end, prompt_tokens: 85, completion_tokens: 15 };
+const stat = quota => Response.json({ success: true, data: { quota, rpm: 1, tpm: 2 } });
+const history = (request, items, total = items.length) => Response.json({ success: true, data: {
+  page: Number(request.searchParams.get("p")), page_size: Number(request.searchParams.get("page_size")), total, items,
+} });
 
-test("the balance column shows same-site consumption and confirmed check-in for the Beijing date", async t => {
+test("the balance column totals every page of the same site's billing log and displays the check-in countdown", async t => {
   t.mock.method(Date, "now", () => +today);
   const { result, logRequests } = await usage(t, [new Error("site unavailable"), balance()], airAuth, {},
-    ["https://ps.air-outer.com", "https://agentrouter.org"], request => request.pathname.endsWith("/stat")
-      ? stat(1735000) : history([dailyLog]));
+    ["https://ps.air-outer.com", "https://agentrouter.org"], request => {
+      if (request.pathname.endsWith("/stat")) return stat(1735000);
+      if (request.searchParams.get("type") === "4") return history(request, [dailyLog]);
+      const page = Number(request.searchParams.get("p"));
+      return page <= 5 ? history(request, Array(50).fill(consumeLog), 251) :
+        history(request, [{ ...consumeLog, created_at: start, prompt_tokens: 1000, completion_tokens: 37 }], 251);
+    });
   assert.equal(result.balance, "150.00 USD");
   assert.deepEqual(result.windows.slice(1), [
-    { name: "今日消费", display: "3.4700 USD · 2026-12-11", aside: true },
-    { name: "每日签到", display: "已签到 00:04 · 2026-12-11", aside: true },
+    { name: "今日消费", display: "3.4700 USD · 251 次请求 · 26037 tokens", aside: true },
+    { name: "每日签到", display: "本轮已签到", resetsAt: midnight, aside: true },
   ]);
-  assert.deepEqual(logRequests.map(request => [request.origin, request.pathname, Object.fromEntries(request.searchParams)]), [
-    ["https://agentrouter.org", "/api/log/self/stat", { type: "2", start_timestamp: String(start), end_timestamp: String(end) }],
-    ["https://agentrouter.org", "/api/log/self", { type: "4", start_timestamp: String(start), end_timestamp: String(end), p: "1", page_size: "20" }],
-  ]);
+  for (const { origin, searchParams } of logRequests) {
+    assert.equal(origin, "https://agentrouter.org");
+    assert.equal(searchParams.get("start_timestamp"), String(start));
+    assert.equal(searchParams.get("end_timestamp"), String(end));
+  }
+  const pages = logRequests.filter(request => request.pathname === "/api/log/self" && request.searchParams.get("type") === "2");
+  assert.deepEqual(pages.map(({ searchParams }) => [searchParams.get("p"), searchParams.get("page_size")]),
+    [1, 2, 3, 4, 5, 6].map(page => [String(page), "50"]));
 });
 
 test("an explicitly empty day can show zero spend and no check-in record", async t => {
   t.mock.method(Date, "now", () => +today);
   const { result } = await usage(t, balance(), undefined, {}, undefined,
-    request => request.pathname.endsWith("/stat") ? stat(0) : history([]));
-  assert.deepEqual(result.windows.slice(1).map(row => row.display), ["0.0000 USD · 2026-12-11", "未见记录 · 2026-12-11"]);
+    request => request.pathname.endsWith("/stat") ? stat(0) : history(request, []));
+  assert.deepEqual(result.windows.slice(1).map(row => row.display), ["0.0000 USD · 0 次请求 · 0 tokens", "未见签到记录"]);
 });
 
 test("the check-in log can be found on a later page even if other system logs exist today", async t => {
   t.mock.method(Date, "now", () => +today);
   const other = { ...dailyLog, content: "其他系统日志" };
   const { result, logRequests } = await usage(t, balance(), undefined, {}, undefined, request => {
-    if (request.pathname.endsWith("/stat")) return stat(42);
-    return request.searchParams.get("p") === "1" ? history(Array(20).fill(other), 21) : history([dailyLog], 21, 2);
+    if (request.pathname.endsWith("/stat")) return stat(50);
+    if (request.searchParams.get("type") === "2") return history(request, [consumeLog]);
+    return request.searchParams.get("p") === "1" ? history(request, Array(20).fill(other), 21) : history(request, [dailyLog], 21);
   });
-  assert.equal(logRequests.length, 3);
-  assert.deepEqual(result.windows.slice(1).map(row => row.display), ["<0.0001 USD · 2026-12-11", "已签到 00:04 · 2026-12-11"]);
+  assert.equal(logRequests.filter(request => request.searchParams.get("type") === "4").length, 2);
+  assert.deepEqual(result.windows.slice(1).map(row => row.display), ["0.0001 USD · 1 次请求 · 100 tokens", "本轮已签到"]);
 });
 
 test("missing statistics and logs from outside the date or account cannot imply zero or signed in", async t => {
   t.mock.method(Date, "now", () => +today);
-  for (const row of [{ ...dailyLog, created_at: start - 1 }, { ...dailyLog, user_id: 99 }]) {
-    const { result } = await usage(t, balance(), undefined, {}, undefined,
-      request => request.pathname.endsWith("/stat") ? stat(null) : history([row]));
+  for (const overrides of [{ created_at: start - 1 }, { user_id: 99 }]) {
+    const { result } = await usage(t, balance(), undefined, {}, undefined, request => {
+      if (request.pathname.endsWith("/stat")) return stat(null);
+      const row = request.searchParams.get("type") === "2" ? consumeLog : dailyLog;
+      return history(request, [{ ...row, ...overrides }]);
+    });
     assert.equal(result.balance, "150.00 USD");
-    assert.deepEqual(result.windows.slice(1).map(row => row.display), ["未知 · 2026-12-11", "未确认 · 2026-12-11"]);
+    assert.deepEqual(result.windows.slice(1), [
+      { name: "今日消费", display: "金额未知 · 请求数未知 · tokens 未知", aside: true },
+      { name: "每日签到", display: "签到未确认", aside: true },
+    ]);
     assert.equal(result.error, undefined);
     assert.equal(result.signIn, undefined);
+  }
+});
+
+test("incomplete or changing consumption pages preserve verified spend and check-in, without partial counters", async t => {
+  t.mock.method(Date, "now", () => +today);
+  for (const lastPage of [
+    () => new Response(null, { status: 503 }),
+    request => history(request, [consumeLog, consumeLog], 52),
+    request => history(request, [], 51),
+    request => history(request, [{ ...consumeLog, completion_tokens: null }], 51),
+  ]) {
+    const { result } = await usage(t, balance(), undefined, {}, undefined, request => {
+      if (request.pathname.endsWith("/stat")) return stat(1735000);
+      if (request.searchParams.get("type") === "4") return history(request, [dailyLog]);
+      return request.searchParams.get("p") === "1" ? history(request, Array(50).fill(consumeLog), 51) : lastPage(request);
+    });
+    assert.equal(result.windows[1].display, "3.4700 USD · 请求数未知 · tokens 未知");
+    assert.equal(result.windows[2].display, "本轮已签到");
+    assert.equal(result.error, undefined);
+  }
+});
+
+test("the day filters and countdown roll over exactly at Beijing midnight", async t => {
+  let now = midnight - 1000;
+  t.mock.method(Date, "now", () => now);
+  for (const [dayStart, status] of [[start, "本轮已签到"], [midnight / 1000, "未见签到记录"]]) {
+    const { result, logRequests } = await usage(t, balance(), undefined, {}, undefined, request => {
+      if (request.pathname.endsWith("/stat")) return stat(0);
+      const claimed = now < midnight && request.searchParams.get("type") === "4";
+      return history(request, claimed ? [dailyLog] : []);
+    });
+    assert.equal(result.windows[2].display, status);
+    assert.equal(result.windows[2].resetsAt, (dayStart + 86400) * 1000);
+    assert.ok(logRequests.every(request => request.searchParams.get("start_timestamp") === String(dayStart) &&
+      request.searchParams.get("end_timestamp") === String(now / 1000)));
+    now = midnight;
   }
 });
 

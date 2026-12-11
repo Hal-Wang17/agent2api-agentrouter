@@ -35,7 +35,8 @@ test("four answers complete login, models, balance and password check-in without
     const url = new URL(String(input)), headers = new Headers(init.headers);
     const catalog = modelsDevResponse(url);
     if (catalog) return catalog;
-    calls.push({ path: url.pathname, init });
+    const logType = url.searchParams.get("type");
+    calls.push(logType ? `${url.pathname}?type=${logType}` : url.pathname);
     assert.equal(url.origin, "https://agentrouter.org");
     assert.equal(headers.has("cookie"), false);
     if (url.pathname === "/api/user/login") {
@@ -56,7 +57,7 @@ test("four answers complete login, models, balance and password check-in without
       assert.equal(headers.get("authorization"), credentials.accessToken);
       assert.equal(headers.get("new-api-user"), "42");
       return Response.json({ success: true, data: url.pathname.endsWith("/stat")
-        ? { quota: 0 } : { page: 1, page_size: 20, total: 0, items: [] } });
+        ? { quota: 0 } : { page: 1, page_size: Number(url.searchParams.get("page_size")), total: 0, items: [] } });
     }
     if (url.pathname === "/api/pricing") {
       return Response.json({ success: true, data: [{ model_name: "fixture-model", supported_endpoint_types: ["openai"] }] });
@@ -94,7 +95,8 @@ test("four answers complete login, models, balance and password check-in without
   assert.equal((await p.auth.checkin(async () => auth, {})).outcome, "claimed");
   const loader = await p.auth.loader(async () => auth, {});
   assert.equal((await loader.fetch("https://agentrouter.org/v1/responses", { method: "POST", body: "{}" })).status, 200);
-  assert.deepEqual(calls.map(c => c.path), ["/api/user/login", "/api/user/self", "/v1/models", "/api/pricing", "/v1/models", "/api/user/self", "/api/log/self/stat", "/api/log/self", "/api/user/login", "/v1/responses"]);
+  assert.deepEqual(calls, ["/api/user/login", "/api/user/self", "/v1/models", "/api/pricing", "/v1/models", "/api/user/self",
+    "/api/log/self/stat?type=2", "/api/log/self?type=2", "/api/log/self?type=4", "/api/user/login", "/v1/responses"]);
 });
 
 test("model headers always use Magpie's Codex CLI preset", () => {

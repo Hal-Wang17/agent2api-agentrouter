@@ -214,15 +214,13 @@ const BALANCE_ERRORS = {
   identity: "余额接口返回的用户 ID 缺失或与当前账号不一致",
 };
 
-function dailyWindows({ date, spend, checkin }, rate) {
-  const usd = spend === null ? null : spend / rate;
-  const amount = usd === null ? "未知" : usd > 0 && usd < 0.0001 ? "<0.0001 USD" : `${usd.toFixed(4)} USD`;
-  const status = checkin.status === "claimed" ? `已签到 ${checkin.time}` : checkin.status === "unrecorded" ? "未见记录" : "未确认";
-  // Dates stay with the cached readings after midnight. These two rows have
-  // no quota metrics and are not used for routing or balance limits.
+function dailyWindows({ resetsAt, spend, consumption, checkin }, rate) {
+  const amount = spend === null ? "金额未知" : `${(spend / rate).toFixed(4)} USD`;
+  const counters = consumption ? `${consumption.requests} 次请求 · ${consumption.tokens} tokens` : "请求数未知 · tokens 未知";
+  const status = checkin === "claimed" ? "本轮已签到" : checkin === "unrecorded" ? "未见签到记录" : "签到未确认";
   return [
-    { name: "今日消费", display: `${amount} · ${date}`, aside: true },
-    { name: "每日签到", display: `${status} · ${date}`, aside: true },
+    { name: "今日消费", display: `${amount} · ${counters}`, aside: true },
+    { name: "每日签到", display: status, ...(checkin === "unknown" ? {} : { resetsAt }), aside: true },
   ];
 }
 

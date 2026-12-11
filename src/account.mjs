@@ -270,53 +270,95 @@ export async function tokenBalanceWithFallback(primary, alternate, auth, signal)
 }
 
 const BEIJING_OFFSET = 8 * 3600;
-const LOG_PAGE_SIZE = 20;
-const LOG_PAGE_LIMIT = 3;
+const DAY_SECONDS = 24 * 3600;
+const CHECKIN_PAGE_SIZE = 20;
+const CHECKIN_PAGE_LIMIT = 3;
+const CONSUMPTION_PAGE_SIZE = 50;
+const CONSUMPTION_PAGE_LIMIT = 60;
+const CONSUMPTION_CONCURRENCY = 4;
 
-function beijingISO(seconds) {
-  return new Date((seconds + BEIJING_OFFSET) * 1000).toISOString();
+async function readLogPage(base, headers, { type, start, end, page, pageSize, total }, signal) {
+  const result = await requestJSON(`${base}/api/log/self?type=${type}&start_timestamp=${start}&end_timestamp=${end}&p=${page}&page_size=${pageSize}`, { headers }, signal);
+  if (!result.ok) return null;
+  const { items, total: count } = result.data;
+  const offset = (page - 1) * pageSize;
+  if (result.data.page !== page || result.data.page_size !== pageSize || !Array.isArray(items) ||
+      !Number.isSafeInteger(count) || count < offset || (total !== undefined && count !== total) ||
+      items.length !== Math.min(pageSize, count - offset) ||
+      items.some(row => row?.type !== type || String(row.user_id ?? "") !== headers["New-Api-User"] ||
+        !Number.isSafeInteger(row.created_at) || row.created_at < start || row.created_at > end)) return null;
+  return { items, total: count };
 }
 
 async function readCheckinLogs(base, headers, start, end, signal) {
-  let seen = 0;
   let total;
-  for (let page = 1; page <= LOG_PAGE_LIMIT; page++) {
-    const result = await requestJSON(`${base}/api/log/self?type=4&start_timestamp=${start}&end_timestamp=${end}&p=${page}&page_size=${LOG_PAGE_SIZE}`, { headers }, signal);
-    if (!result.ok) return { status: "unknown" };
-    const { items, total: count } = result.data;
-    if (result.data.page !== page || result.data.page_size !== LOG_PAGE_SIZE || !Array.isArray(items) ||
-        !Number.isSafeInteger(count) || count < seen + items.length || (page > 1 && count !== total) ||
-        items.length !== Math.min(LOG_PAGE_SIZE, count - seen)) return { status: "unknown" };
-    if (items.some(row => row?.type !== 4 || String(row.user_id ?? "") !== headers["New-Api-User"] ||
-        !Number.isSafeInteger(row.created_at) || row.created_at < start || row.created_at > end ||
-        typeof row.content !== "string")) return { status: "unknown" };
+  for (let page = 1; page <= CHECKIN_PAGE_LIMIT; page++) {
+    const result = await readLogPage(base, headers, { type: 4, start, end, page, pageSize: CHECKIN_PAGE_SIZE, total }, signal);
+    if (!result || result.items.some(row => typeof row.content !== "string")) return "unknown";
     // A successful login can also mean that no reward was issued. Use the
     // site's explicit reward log, which is separate from consumption logs.
-    const match = items.find(row => /^每日签到成功[，,]\s*增加额度(?:\s|$)/u.test(row.content.trim()));
-    if (match) return { status: "claimed", time: beijingISO(match.created_at).slice(11, 16) };
-    total = count;
-    seen += items.length;
-    if (seen === total) return { status: "unrecorded" };
+    if (result.items.some(row => /^每日签到成功[，,]\s*增加额度(?:\s|$)/u.test(row.content.trim()))) return "claimed";
+    total = result.total;
+    if (page * CHECKIN_PAGE_SIZE >= total) return "unrecorded";
   }
-  return { status: "unknown" };
+  return "unknown";
+}
+
+function nonnegativeInteger(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function sumTokens(items) {
+  let tokens = 0;
+  for (const { prompt_tokens: prompt, completion_tokens: completion } of items) {
+    if (!nonnegativeInteger(prompt) || !nonnegativeInteger(completion)) return NaN;
+    tokens += prompt + completion;
+  }
+  return tokens;
+}
+
+async function readConsumptionLogs(base, headers, start, end, signal) {
+  const read = (page, total) => readLogPage(base, headers, {
+    type: 2, start, end, page, pageSize: CONSUMPTION_PAGE_SIZE, total,
+  }, signal);
+  const first = await read(1);
+  if (!first) return null;
+  const requests = first.total;
+  const pages = Math.ceil(requests / CONSUMPTION_PAGE_SIZE);
+  let tokens = sumTokens(first.items);
+  if (pages > CONSUMPTION_PAGE_LIMIT || !nonnegativeInteger(tokens)) return null;
+  // RPM and TPM on /stat cover only the last minute. Tally the billing logs
+  // instead, discarding the counters if any page for this day is incomplete.
+  for (let page = 2; page <= pages; page += CONSUMPTION_CONCURRENCY) {
+    if (signal.aborted) return null;
+    const size = Math.min(CONSUMPTION_CONCURRENCY, pages - page + 1);
+    const batch = await Promise.all(Array.from({ length: size }, (_, i) => read(page + i, requests)));
+    for (const result of batch) {
+      if (!result) return null;
+      tokens += sumTokens(result.items);
+    }
+    if (!nonnegativeInteger(tokens)) return null;
+  }
+  return { requests, tokens };
 }
 
 // Called on the site which just authenticated the balance request. Both
 // supplements are read-only and share a short deadline; neither gates balance.
 export async function tokenDailyReadings(base, auth, parentSignal) {
   const end = Math.floor(Date.now() / 1000);
-  const start = Math.floor((end + BEIJING_OFFSET) / 86400) * 86400 - BEIJING_OFFSET;
-  const date = beijingISO(start).slice(0, 10);
+  const start = Math.floor((end + BEIJING_OFFSET) / DAY_SECONDS) * DAY_SECONDS - BEIJING_OFFSET;
+  const resetsAt = (start + DAY_SECONDS) * 1000;
   const headers = managementHeaders(auth);
-  if (!headers) return { date, spend: null, checkin: { status: "unknown" } };
+  if (!headers) return { resetsAt, spend: null, consumption: null, checkin: "unknown" };
   const deadline = AbortSignal.timeout(6_000);
   const signal = parentSignal ? AbortSignal.any([deadline, parentSignal]) : deadline;
-  const [stat, checkin] = await Promise.all([
+  const [stat, consumption, checkin] = await Promise.all([
     requestJSON(`${base}/api/log/self/stat?type=2&start_timestamp=${start}&end_timestamp=${end}`, { headers }, signal),
+    readConsumptionLogs(base, headers, start, end, signal),
     readCheckinLogs(base, headers, start, end, signal),
   ]);
   const quota = stat.ok ? stat.data.quota : null;
-  return { date, spend: Number.isSafeInteger(quota) && quota >= 0 ? quota : null, checkin };
+  return { resetsAt, spend: nonnegativeInteger(quota) ? quota : null, consumption, checkin };
 }
 
 // Model keys are checked against the same account endpoint that later lists
