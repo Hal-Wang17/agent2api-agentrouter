@@ -203,18 +203,25 @@ async function modelsOf(provider, { auth, signal: parentSignal } = {}) {
   }
 }
 
+const BALANCE_ERRORS = {
+  "missing-token": "缺少有效的系统访问令牌或用户 ID",
+  rejected: "余额接口拒绝了请求，请核对系统访问令牌和用户 ID",
+  identity: "余额接口返回的用户 ID 缺失或与当前账号不一致",
+};
+
 async function usageOf(getAuth, provider, context) {
   const auth = await getAuth();
-  if (!auth) return { windows: [] };
+  if (!auth || auth.agent2apiAuthRemoved === true) return { windows: [] };
   // Balance prefers the site selected for model roots and falls back to the
   // other trusted AgentRouter site when that site is unavailable.
   const primary = siteBase(provider, auth);
   const alternate = primary === SITES.air.site ? SITES.org.site : SITES.air.site;
   const result = await tokenBalanceWithFallback(primary, alternate, auth, context?.signal);
-  if (!result.ok) return {
-    error: accountError(result.why, "余额查询") + "；剩余额度未知。未使用密码或 API Key 回退查询。",
-    windows: [], ...(result.why === "rejected" || result.why === "identity" ? { signIn: "expired" } : {}),
-  };
+  if (!result.ok) {
+    const reason = BALANCE_ERRORS[result.why];
+    const error = reason ? `AgentRouter：余额查询失败（${reason}）` : accountError(result.why, "余额查询");
+    return { error: `${error}；剩余额度未知。`, windows: [] };
+  }
   const bal = result.balance;
   const rateValue = Number(provider?.quotaPerUnit ?? 500000);
   const rate = Number.isFinite(rateValue) && rateValue > 0 ? rateValue : 500000;
@@ -222,6 +229,9 @@ async function usageOf(getAuth, provider, context) {
   const left = dollars(bal.quota), spent = dollars(bal.used), whole = dollars(bal.total);
   const used = bal.total > 0 ? Math.min(100, Math.max(0, bal.used / bal.total * 100)) : 0;
   return {
+    // Older versions wrote this plugin sign-in flag after a balance error.
+    // tokenBalance verified the same user; ask the host to clear the flag.
+    ...(auth.type === "api" && auth.agent2apiSignIn === "expired" ? { signIn: "renewed" } : {}),
     plan: bal.name || undefined, balance: `$${left.toFixed(2)}`,
     windows: [{ name: "Balance", used: Math.round(used * 10) / 10,
       remaining: Math.round((100 - used) * 10) / 10, amount: spent, limit: whole, unit: "usd",

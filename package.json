@@ -1,6 +1,6 @@
 {
   "name": "agent2api-agentrouter",
-  "version": "0.9.3",
+  "version": "0.9.4",
   "description": "AgentRouter 的 Agent2API 提供商插件，兼容 Magpie / OpenCode 插件接口。",
   "type": "module",
   "main": "./src/index.mjs",

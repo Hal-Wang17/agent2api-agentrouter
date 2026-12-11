@@ -10,6 +10,7 @@ async function usage(t, response, auth = { key: "sk-fixture", metadata }, provid
     calls.push(String(url));
     assert.equal(new URL(url).origin, origins[Math.min(calls.length - 1, origins.length - 1)]);
     assert.equal(new URL(url).pathname, "/api/user/self");
+    assert.equal(init.method ?? "GET", "GET");
     const h = new Headers(init.headers);
     assert.equal(h.get("authorization"), metadata.accessToken);
     assert.equal(h.get("new-api-user"), "42");
@@ -42,6 +43,23 @@ test("a domestic-site account prefers its own balance endpoint", async t => {
   const { result, calls } = await usage(t, balance(), airAuth, {}, ["https://ps.air-outer.com"]);
   assert.equal(result.balance, "$150.00");
   assert.deepEqual(calls, ["https://ps.air-outer.com/api/user/self"]);
+});
+
+test("a successful balance check clears a legacy plugin sign-in warning using only the stored token", async t => {
+  const auth = { ...airAuth, type: "api", agent2apiSignIn: "expired" };
+  const { result, calls } = await usage(t, balance(), auth, {}, ["https://ps.air-outer.com"]);
+  assert.equal(result.balance, "$150.00");
+  assert.equal(result.signIn, "renewed");
+  assert.deepEqual(calls, ["https://ps.air-outer.com/api/user/self"]);
+});
+
+test("balance does not restore credentials removed from the account or clear an OAuth login warning", async t => {
+  const removed = await usage(t, null, { ...airAuth, type: "api", agent2apiSignIn: "expired", agent2apiAuthRemoved: true });
+  assert.deepEqual(removed.calls, []);
+  assert.equal(removed.result.signIn, undefined);
+  const oauth = await usage(t, balance(), { ...airAuth, type: "oauth", agent2apiSignIn: "expired" }, {}, ["https://ps.air-outer.com"]);
+  assert.equal(oauth.result.balance, "$150.00");
+  assert.equal(oauth.result.signIn, undefined);
 });
 
 test("balance falls back to the international site when the domestic site is unavailable", async t => {
@@ -81,6 +99,8 @@ test("real zero balance stays zero", async t => {
 for (const [name, response] of [
   ["captcha", new Response("<html>" + metadata.accessToken)],
   ["token rejection", Response.json({ success: false, message: metadata.accessToken })],
+  ["HTTP 401", Response.json({ success: false }, { status: 401 })],
+  ["HTTP 403", Response.json({ success: false }, { status: 403 })],
   ["wrong account", Response.json({ success: true, data: { id: 99, quota: 1, used_quota: 1 } })],
   ["missing identity", Response.json({ success: true, data: { quota: 1, used_quota: 1 } })],
   ["missing quota", Response.json({ success: true, data: { id: 42 } })],
@@ -94,7 +114,11 @@ for (const [name, response] of [
     : ["https://agentrouter.org"]);
   assert.equal(result.balance, undefined);
   assert.deepEqual(result.windows, []);
+  assert.equal(result.signIn, undefined);
   assert.match(result.error, /剩余额度未知/);
+  if (["token rejection", "HTTP 401", "HTTP 403"].includes(name)) assert.match(result.error, /余额接口拒绝了请求.*系统访问令牌/);
+  if (["wrong account", "missing identity"].includes(name)) assert.match(result.error, /用户 ID 缺失或与当前账号不一致/);
+  assert.doesNotMatch(result.error, /重登|重新登录|登录过期|账号密码/);
   assert.equal(calls.length, siteFailure ? 2 : 1);
   for (const secret of [metadata.password, metadata.accessToken, metadata.cookie, "sk-fixture"]) assert.equal(result.error.includes(secret), false);
 });

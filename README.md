@@ -78,7 +78,7 @@ magpie plugin login agentrouter
 magpie quota agentrouter
 ```
 
-余额读取失败时会显示“剩余额度未知”，不会用密码或 API Key 推算余额。
+余额查询使用系统访问令牌和用户 ID。读取失败时会显示原因及“剩余额度未知”。用原令牌再次成功查到同一账号的余额后，Agent2API 会清除旧版因余额查询失败留下的「需要重新登录」提示。
 
 ### 每日签到
 
